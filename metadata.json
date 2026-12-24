@@ -1,0 +1,6 @@
+{
+  "name": "Enchanted Portraits",
+  "description": "Mobile-first WebAR application architecture for bringing physical printed paintings to life using local browser-based camera tracking.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
