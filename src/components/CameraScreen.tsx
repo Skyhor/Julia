@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ChevronDown, ChevronUp, Loader2 } from 'lucide-react';
 import type { PortraitConfig } from '../config/PortraitConfig';
-import type { AnimationManager } from '../managers/AnimationManager';
+import type { AnimationManager, VideoDiagnostics } from '../managers/AnimationManager';
 import type { ARTrackingManager } from '../managers/ARTrackingManager';
 import type { ARTrackingSnapshot } from '../types/ar';
 import { CameraPermission } from './CameraPermission';
@@ -28,10 +28,24 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
     trackingManager.getSnapshot(),
   );
   const [showDiagnostics, setShowDiagnostics] = useState(true);
+  const [videoDiag, setVideoDiag] = useState<VideoDiagnostics | null>(null);
 
   useEffect(() => {
     return trackingManager.subscribe(setSnapshot);
   }, [trackingManager]);
+
+  useEffect(() => {
+    if (!showDiagnostics) return;
+    const targetId = snapshot.activePortraitId ?? portraits[0]?.id ?? null;
+    const updateVideoDiag = () => {
+      setVideoDiag(animationManager.getDiagnostics(targetId));
+    };
+    updateVideoDiag();
+    const timer = window.setInterval(updateVideoDiag, 300);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [animationManager, portraits, showDiagnostics, snapshot.activePortraitId]);
 
   useEffect(() => {
     animationManager.syncPortraits(portraits);
@@ -222,6 +236,44 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
                   : `no (hits:${diag.detectionCount} lost:${diag.lostCount})`}
               </dd>
             </div>
+            {videoDiag && (
+              <div className="space-y-1 border-t border-[#2d271e] pt-1">
+                <div className="flex justify-between gap-2">
+                  <dt className="shrink-0 text-[#9e9482]">Video URL:</dt>
+                  <dd
+                    title={videoDiag.videoUrl}
+                    className="max-w-[155px] truncate text-right text-[#ece3cf]"
+                  >
+                    {videoDiag.videoUrl || '—'}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-[#9e9482]">Video state:</dt>
+                  <dd className="text-right text-[#ece3cf]">
+                    rs:{videoDiag.readyState} · {videoDiag.paused ? 'paused' : 'playing'}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-[#9e9482]">Video time:</dt>
+                  <dd className="text-right text-[#ece3cf]">
+                    {videoDiag.currentTime.toFixed(2)}s
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-[#9e9482]">Video size:</dt>
+                  <dd className="text-right text-[#ece3cf]">
+                    {videoDiag.width > 0 && videoDiag.height > 0
+                      ? `${videoDiag.width}×${videoDiag.height}`
+                      : '—'}
+                  </dd>
+                </div>
+                {videoDiag.error && (
+                  <div className="text-[#f0a599] break-words">
+                    Video err: {videoDiag.error}
+                  </div>
+                )}
+              </div>
+            )}
             {diag.lastError && (
               <div className="border-t border-[#3b2320] pt-1 text-[#f0a599] break-words">
                 {diag.lastError}

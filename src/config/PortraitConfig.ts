@@ -94,6 +94,9 @@ export const HERO_GALLERY_BACKDROP_URL =
  * `targetIndex: 0` matches the exact compiled MindAR v2 target stored in
  * `/public/targets/portraits.mind` (672×886, 3,721 features, 87 tracking points).
  */
+const withBaseUrl = (assetPath: string): string =>
+  `${import.meta.env.BASE_URL}${assetPath.replace(/^\/+/, '')}`;
+
 export const PORTRAIT_CONFIGS: readonly PortraitConfig[] = [
   {
     id: 'enchanted-library-portrait',
@@ -104,12 +107,12 @@ export const PORTRAIT_CONFIGS: readonly PortraitConfig[] = [
     description:
       'Compiled reference painting paired with its live MP4 animation anchored inside the frame.',
     referenceImageUrl: '/assets/aistudio/IMG_20261223_092128_4f95f14a.jpg',
-    posterImageUrl: '/assets/aistudio/IMG_20261223_092128_4f95f14a.jpg',
+    posterImageUrl: withBaseUrl('assets/aistudio/IMG_20261223_092128_4f95f14a.jpg'),
     animations: [
       {
         id: 'smiling-and-waving',
         label: 'Smiling and Waving',
-        videoUrl: '/assets/aistudio/Woman_smiling_and_waving_f1cde0ef_69932a78.mp4',
+        videoUrl: withBaseUrl('assets/aistudio/Woman_smiling_and_waving_f1cde0ef_69932a78.mp4'),
         aspectRatio: 720 / 1280,
       },
     ],

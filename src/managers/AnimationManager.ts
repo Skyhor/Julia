@@ -29,6 +29,17 @@ export type AnimationStatusListener = (
   errorMessage: string | null,
 ) => void;
 
+export interface VideoDiagnostics {
+  videoUrl: string;
+  readyState: number;
+  paused: boolean;
+  currentTime: number;
+  width: number;
+  height: number;
+  status: AnimationPlaybackStatus;
+  error: string | null;
+}
+
 /**
  * Manages HTML5 `<video>` animation playback per portrait and bridges a stable
  * Three.js `VideoTexture` onto the MindAR anchor plane.
@@ -166,6 +177,13 @@ export class AnimationManager {
       video.poster = config.posterImageUrl;
     }
 
+    const handleLoadedData = () => {
+      const record = this.records.get(config.id);
+      if (record?.texture && video.readyState >= video.HAVE_CURRENT_DATA) {
+        record.texture.needsUpdate = true;
+      }
+    };
+
     const handleCanPlay = () => {
       const record = this.records.get(config.id);
       if (record && record.status === 'loading') {
@@ -175,6 +193,9 @@ export class AnimationManager {
 
     const handlePlaying = () => {
       const record = this.records.get(config.id);
+      if (record?.texture && video.readyState >= video.HAVE_CURRENT_DATA) {
+        record.texture.needsUpdate = true;
+      }
       if (record && record.isTracked) {
         this.activePortraitId = config.id;
         record.pausedByTrackingLoss = false;
@@ -206,13 +227,25 @@ export class AnimationManager {
       const record = this.records.get(config.id);
       // Ignore synthetic empty-source resets during disposal.
       if (!record || !video.getAttribute('src')) return;
+      const mediaErr = video.error;
+      const detail = mediaErr
+        ? `code ${mediaErr.code}${mediaErr.message ? `: ${mediaErr.message}` : ''}`
+        : 'unknown media error';
+      console.error('[EnchantedPortraits:Video] Video element error:', {
+        portraitId: config.id,
+        url: video.currentSrc || video.getAttribute('src'),
+        code: mediaErr?.code ?? null,
+        message: mediaErr?.message ?? '',
+        readyState: video.readyState,
+      });
       this.emit(
         config.id,
         'error',
-        `Unable to load animation clip for ${record.config.displayName}.`,
+        `Unable to load animation clip (${detail}).`,
       );
     };
 
+    video.addEventListener('loadeddata', handleLoadedData);
     video.addEventListener('canplay', handleCanPlay);
     video.addEventListener('playing', handlePlaying);
     video.addEventListener('pause', handlePause);
@@ -220,6 +253,7 @@ export class AnimationManager {
     video.addEventListener('error', handleError);
 
     this.eventCleanup.set(config.id, () => {
+      video.removeEventListener('loadeddata', handleLoadedData);
       video.removeEventListener('canplay', handleCanPlay);
       video.removeEventListener('playing', handlePlaying);
       video.removeEventListener('pause', handlePause);
@@ -254,6 +288,31 @@ export class AnimationManager {
 
   getCurrentAnimation(portraitId: string): PortraitAnimationConfig | null {
     return this.records.get(portraitId)?.currentAnimation ?? null;
+  }
+
+  getDiagnostics(portraitId: string | null | undefined): VideoDiagnostics | null {
+    if (!portraitId) return null;
+    const record = this.records.get(portraitId);
+    if (!record) return null;
+    const { video } = record;
+    const mediaError = video.error
+      ? `code ${video.error.code}${video.error.message ? `: ${video.error.message}` : ''}`
+      : null;
+    return {
+      videoUrl:
+        video.currentSrc ||
+        video.getAttribute('src') ||
+        record.currentAnimation?.videoUrl ||
+        record.config.animations[0]?.videoUrl ||
+        '',
+      readyState: video.readyState,
+      paused: video.paused,
+      currentTime: video.currentTime,
+      width: video.videoWidth,
+      height: video.videoHeight,
+      status: record.status,
+      error: record.errorMessage ?? mediaError,
+    };
   }
 
   /**
@@ -364,15 +423,24 @@ export class AnimationManager {
         record.video.pause();
         return false;
       }
+      if (record.texture && record.video.readyState >= record.video.HAVE_CURRENT_DATA) {
+        record.texture.needsUpdate = true;
+      }
       this.activePortraitId = record.portraitId;
       this.emit(record.portraitId, 'playing', null);
       return true;
-    } catch {
+    } catch (error) {
+      const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+      console.error('[EnchantedPortraits:Video] resume play() rejected:', {
+        portraitId: record.portraitId,
+        url: record.video.currentSrc || record.video.getAttribute('src'),
+        error,
+      });
       if (token === record.activePlaybackToken) {
         this.emit(
           record.portraitId,
           'error',
-          `Unable to resume animation for ${record.config.displayName}.`,
+          `Unable to resume animation (${detail}).`,
         );
       }
       return false;
@@ -410,15 +478,24 @@ export class AnimationManager {
         record.video.pause();
         return false;
       }
+      if (record.texture && record.video.readyState >= record.video.HAVE_CURRENT_DATA) {
+        record.texture.needsUpdate = true;
+      }
       this.activePortraitId = config.id;
       this.emit(config.id, 'playing', null);
       return true;
-    } catch {
+    } catch (error) {
+      const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+      console.error('[EnchantedPortraits:Video] play() rejected:', {
+        portraitId: config.id,
+        url: record.video.currentSrc || nextAnimation.videoUrl,
+        error,
+      });
       if (token === record.activePlaybackToken) {
         this.emit(
           config.id,
           'error',
-          `Unable to play animation "${nextAnimation.label}" for ${config.displayName}.`,
+          `Unable to play animation (${detail}).`,
         );
       }
       return false;
