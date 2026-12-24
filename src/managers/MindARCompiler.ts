@@ -72,7 +72,7 @@ export function loadMindARModule(): Promise<MindARModuleExports> {
 
   if (!cachedModulePromise) {
     cachedModulePromise = new Promise<MindARModuleExports>((resolve, reject) => {
-      const moduleUrl = '/vendor/mindar/mindar-image.prod.js';
+      const moduleUrl = `${import.meta.env.BASE_URL}vendor/mindar/mindar-image.prod.js`;
 
       const handleReady = () => {
         const loaded = window.MINDAR?.IMAGE;
@@ -86,7 +86,7 @@ export function loadMindARModule(): Promise<MindARModuleExports> {
 
       const handleError = () => {
         cachedModulePromise = null;
-        reject(new Error('Failed to load local MindAR script from /vendor/mindar/mindar-image.prod.js.'));
+        reject(new Error(`Failed to load local MindAR script from ${moduleUrl}.`));
       };
 
       const existingScript = document.querySelector<HTMLScriptElement>(
