@@ -16,6 +16,8 @@ export interface PortraitAnimationConfig {
   id: string;
   /** Optional descriptive label for cataloging. */
   label: string;
+  /** Optional short description of the animation movement. */
+  description?: string;
   /** URL (bundled path or local object URL) to the HTML5 MP4/WebM video clip. */
   videoUrl: string;
   /** Optional poster image displayed while this clip buffers. */
@@ -88,15 +90,59 @@ export const DEFAULT_MIND_FILE_URL = '/targets/portraits.mind';
 export const HERO_GALLERY_BACKDROP_URL =
   '/src/assets/images/hero_gallery_backdrop_1798014001905.jpg';
 
+const withBaseUrl = (assetPath: string): string =>
+  `${import.meta.env.BASE_URL}${assetPath.replace(/^\/+/, '')}`;
+
+/**
+ * Centralized list of pre-packaged animations for the primary portrait.
+ *
+ * To add a new animation:
+ * 1. Place the MP4 file (H.264 / yuv420p recommended) inside `public/assets/aistudio/`.
+ * 2. Append an entry below with a unique `id`, `label`, optional `description`,
+ *    and `videoUrl: withBaseUrl('assets/aistudio/<filename>.mp4')`.
+ *
+ * The random selector automatically includes every entry here and avoids
+ * playing the same animation twice in a row when 2+ animations are present.
+ */
+export const STARLIGHT_PORTRAIT_ANIMATIONS: readonly PortraitAnimationConfig[] = [
+  {
+    id: 'smiling-and-waving',
+    label: 'Smiling and Waving',
+    description: 'Reference animation where the subject smiles warmly and waves.',
+    videoUrl: withBaseUrl('assets/aistudio/Woman_smiling_and_waving_f1cde0ef_69932a78.mp4'),
+    aspectRatio: 720 / 1280,
+  },
+  {
+    id: 'casting-magical-spell',
+    label: 'Casting a Magical Spell',
+    description: 'Raises her wand to unleash swirling golden sparkles and glowing butterflies.',
+    videoUrl: withBaseUrl('assets/aistudio/Woman_casting_magical_spell_e0b604f9_25da57e4.mp4'),
+    aspectRatio: 720 / 1280,
+  },
+  {
+    id: 'owl-post-delivery',
+    label: 'Owl Post Delivery',
+    description: 'A white barn owl swoops down carrying a wax-sealed letter onto the books.',
+    videoUrl: withBaseUrl(
+      'assets/aistudio/fotor-video_remover_object-preview-20261223153438_fca312b6.mp4',
+    ),
+    aspectRatio: 768 / 1024,
+  },
+  {
+    id: 'potion-puff',
+    label: 'Brewing a Potion',
+    description: 'Waves her wand over a green potion bottle, puffing green smoke before smiling.',
+    videoUrl: withBaseUrl('assets/aistudio/28252d8e3d254fb18eff434e37df53fd_20c197d6.mp4'),
+    aspectRatio: 768 / 1024,
+  },
+] as const;
+
 /**
  * Primary built-in portrait registry.
  *
  * `targetIndex: 0` matches the exact compiled MindAR v2 target stored in
  * `/public/targets/portraits.mind` (672×886, 3,721 features, 87 tracking points).
  */
-const withBaseUrl = (assetPath: string): string =>
-  `${import.meta.env.BASE_URL}${assetPath.replace(/^\/+/, '')}`;
-
 export const PORTRAIT_CONFIGS: readonly PortraitConfig[] = [
   {
     id: 'enchanted-library-portrait',
@@ -108,14 +154,7 @@ export const PORTRAIT_CONFIGS: readonly PortraitConfig[] = [
       'Compiled reference painting paired with its live MP4 animation anchored inside the frame.',
     referenceImageUrl: '/assets/aistudio/IMG_20261223_092128_4f95f14a.jpg',
     posterImageUrl: withBaseUrl('assets/aistudio/IMG_20261223_092128_4f95f14a.jpg'),
-    animations: [
-      {
-        id: 'smiling-and-waving',
-        label: 'Smiling and Waving',
-        videoUrl: withBaseUrl('assets/aistudio/Woman_smiling_and_waving_f1cde0ef_69932a78.mp4'),
-        aspectRatio: 720 / 1280,
-      },
-    ],
+    animations: STARLIGHT_PORTRAIT_ANIMATIONS,
     enabled: true,
     isUserUploaded: false,
     tracking: {
@@ -172,9 +211,14 @@ export function validatePortraitConfig(config: PortraitConfig): string[] {
   if (!config.animations.length) {
     issues.push(`Portrait "${config.id}" has no configured animations.`);
   } else {
+    const seenIds = new Set<string>();
     config.animations.forEach((anim) => {
       if (!anim.id.trim() || !anim.videoUrl.trim()) {
         issues.push(`Portrait "${config.id}" contains an incomplete animation entry.`);
+      } else if (seenIds.has(anim.id)) {
+        issues.push(`Portrait "${config.id}" has duplicate animation id "${anim.id}".`);
+      } else {
+        seenIds.add(anim.id);
       }
     });
   }

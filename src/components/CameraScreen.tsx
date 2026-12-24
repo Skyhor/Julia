@@ -239,6 +239,29 @@ export const CameraScreen: React.FC<CameraScreenProps> = ({
             {videoDiag && (
               <div className="space-y-1 border-t border-[#2d271e] pt-1">
                 <div className="flex justify-between gap-2">
+                  <dt className="shrink-0 text-[#9e9482]">Anim:</dt>
+                  <dd
+                    title={videoDiag.animationLabel ?? undefined}
+                    className="max-w-[165px] truncate text-right text-[#dfc07f]"
+                  >
+                    {videoDiag.animationId || '—'} ({videoDiag.poolCount})
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-[#9e9482]">Load / Play:</dt>
+                  <dd className="text-right text-[#ece3cf]">
+                    {videoDiag.loaded ? 'yes' : 'no'} / {videoDiag.played ? 'yes' : 'no'}
+                    {videoDiag.fromCache ? ' · cached' : ''}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-[#9e9482]">Cache:</dt>
+                  <dd className="text-right text-[#ece3cf]">
+                    {videoDiag.cachedCount} / {videoDiag.poolCount}
+                    {videoDiag.nextQueuedId ? ` (next: ${videoDiag.nextQueuedId})` : ''}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-2">
                   <dt className="shrink-0 text-[#9e9482]">Video URL:</dt>
                   <dd
                     title={videoDiag.videoUrl}

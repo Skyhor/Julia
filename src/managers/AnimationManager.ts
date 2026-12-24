@@ -17,7 +17,11 @@ export interface ManagedAnimationRecord {
   status: AnimationPlaybackStatus;
   errorMessage: string | null;
   currentAnimation: PortraitAnimationConfig | null;
+  queuedNextAnimation: PortraitAnimationConfig | null;
   lastPlayedAnimationId: string | null;
+  currentAnimationLoaded: boolean;
+  currentAnimationPlayed: boolean;
+  currentAnimationFromCache: boolean;
   pausedByTrackingLoss: boolean;
   isTracked: boolean;
   activePlaybackToken: number;
@@ -30,6 +34,14 @@ export type AnimationStatusListener = (
 ) => void;
 
 export interface VideoDiagnostics {
+  animationId: string | null;
+  animationLabel: string | null;
+  poolCount: number;
+  cachedCount: number;
+  loaded: boolean;
+  played: boolean;
+  fromCache: boolean;
+  nextQueuedId: string | null;
   videoUrl: string;
   readyState: number;
   paused: boolean;
@@ -39,6 +51,16 @@ export interface VideoDiagnostics {
   status: AnimationPlaybackStatus;
   error: string | null;
 }
+
+interface CachedVideoEntry {
+  sourceUrl: string;
+  blobUrl: string;
+  bytes: number;
+  lastUsedAt: number;
+}
+
+const MAX_CACHED_VIDEOS = 3;
+const MAX_CACHE_BYTES = 24 * 1024 * 1024;
 
 /**
  * Manages HTML5 `<video>` animation playback per portrait and bridges a stable
@@ -56,9 +78,129 @@ export class AnimationManager {
   private readonly records = new Map<string, ManagedAnimationRecord>();
   private readonly listeners = new Set<AnimationStatusListener>();
   private readonly eventCleanup = new Map<string, () => void>();
+  private readonly videoCache = new Map<string, CachedVideoEntry>();
+  private readonly inFlightPrefetches = new Map<string, Promise<string | null>>();
   private hiddenHost: HTMLDivElement | null = null;
   private activePortraitId: string | null = null;
   private isDisposed = false;
+
+  private getCachedBytes(): number {
+    let total = 0;
+    this.videoCache.forEach((entry) => {
+      total += entry.bytes;
+    });
+    return total;
+  }
+
+  private evictCacheIfNeeded(incomingBytes: number): void {
+    while (
+      this.videoCache.size > 0 &&
+      (this.videoCache.size >= MAX_CACHED_VIDEOS ||
+        this.getCachedBytes() + incomingBytes > MAX_CACHE_BYTES)
+    ) {
+      let oldestKey: string | null = null;
+      let oldestTime = Infinity;
+      this.videoCache.forEach((entry, key) => {
+        if (entry.lastUsedAt < oldestTime) {
+          oldestTime = entry.lastUsedAt;
+          oldestKey = key;
+        }
+      });
+      if (!oldestKey) break;
+      const evicted = this.videoCache.get(oldestKey);
+      if (evicted) {
+        URL.revokeObjectURL(evicted.blobUrl);
+      }
+      this.videoCache.delete(oldestKey);
+    }
+  }
+
+  private isCacheableUrl(url: string): boolean {
+    return Boolean(url) && !url.startsWith('blob:') && !url.startsWith('data:');
+  }
+
+  private getCachedBlobUrl(sourceUrl: string): string | null {
+    const entry = this.videoCache.get(sourceUrl);
+    if (!entry) return null;
+    entry.lastUsedAt = Date.now();
+    return entry.blobUrl;
+  }
+
+  private preloadVideoToCache(sourceUrl: string): Promise<string | null> {
+    if (this.isDisposed || !this.isCacheableUrl(sourceUrl)) {
+      return Promise.resolve(null);
+    }
+
+    const existing = this.getCachedBlobUrl(sourceUrl);
+    if (existing) {
+      return Promise.resolve(existing);
+    }
+
+    const activePromise = this.inFlightPrefetches.get(sourceUrl);
+    if (activePromise) {
+      return activePromise;
+    }
+
+    const prefetchPromise = (async (): Promise<string | null> => {
+      try {
+        const response = await fetch(sourceUrl);
+        if (!response.ok) {
+          console.warn('[EnchantedPortraits:Video] Prefetch failed:', {
+            url: sourceUrl,
+            status: response.status,
+            statusText: response.statusText,
+          });
+          return null;
+        }
+
+        const blob = await response.blob();
+        if (this.isDisposed || blob.size === 0 || blob.size > MAX_CACHE_BYTES) {
+          return null;
+        }
+
+        this.evictCacheIfNeeded(blob.size);
+        const blobUrl = URL.createObjectURL(blob);
+        this.videoCache.set(sourceUrl, {
+          sourceUrl,
+          blobUrl,
+          bytes: blob.size,
+          lastUsedAt: Date.now(),
+        });
+        return blobUrl;
+      } catch (error) {
+        console.warn('[EnchantedPortraits:Video] Prefetch error (will stream directly):', {
+          url: sourceUrl,
+          error,
+        });
+        return null;
+      } finally {
+        this.inFlightPrefetches.delete(sourceUrl);
+      }
+    })();
+
+    this.inFlightPrefetches.set(sourceUrl, prefetchPromise);
+    return prefetchPromise;
+  }
+
+  private scheduleNextClipPreload(record: ManagedAnimationRecord): void {
+    if (this.isDisposed || record.config.animations.length < 2) {
+      record.queuedNextAnimation = null;
+      return;
+    }
+
+    const existing = record.queuedNextAnimation;
+    const existingIsValid =
+      existing &&
+      record.config.animations.some((anim) => anim.id === existing.id) &&
+      existing.id !== record.lastPlayedAnimationId;
+    const candidate = existingIsValid
+      ? existing
+      : this.pickNextAnimation(record.config, record.lastPlayedAnimationId);
+    record.queuedNextAnimation = candidate;
+    if (candidate) {
+      void this.preloadVideoToCache(candidate.videoUrl);
+    }
+  }
 
   private ensureHiddenHost(): HTMLDivElement | null {
     if (typeof document === 'undefined') return null;
@@ -154,6 +296,12 @@ export class AnimationManager {
       existing.config = config;
       existing.video.loop = config.animations.length === 1;
       existing.video.muted = config.tracking.videoMuted;
+      if (
+        existing.queuedNextAnimation &&
+        !config.animations.some((anim) => anim.id === existing.queuedNextAnimation?.id)
+      ) {
+        existing.queuedNextAnimation = null;
+      }
       return existing.video;
     }
 
@@ -179,27 +327,38 @@ export class AnimationManager {
 
     const handleLoadedData = () => {
       const record = this.records.get(config.id);
-      if (record?.texture && video.readyState >= video.HAVE_CURRENT_DATA) {
-        record.texture.needsUpdate = true;
+      if (record) {
+        record.currentAnimationLoaded = true;
+        if (record.texture && video.readyState >= video.HAVE_CURRENT_DATA) {
+          record.texture.needsUpdate = true;
+        }
       }
     };
 
     const handleCanPlay = () => {
       const record = this.records.get(config.id);
-      if (record && record.status === 'loading') {
-        this.emit(config.id, 'ready', null);
+      if (record) {
+        record.currentAnimationLoaded = true;
+        if (record.status === 'loading') {
+          this.emit(config.id, 'ready', null);
+        }
       }
     };
 
     const handlePlaying = () => {
       const record = this.records.get(config.id);
-      if (record?.texture && video.readyState >= video.HAVE_CURRENT_DATA) {
-        record.texture.needsUpdate = true;
-      }
-      if (record && record.isTracked) {
-        this.activePortraitId = config.id;
-        record.pausedByTrackingLoss = false;
-        this.emit(config.id, 'playing', null);
+      if (record) {
+        record.currentAnimationLoaded = true;
+        record.currentAnimationPlayed = true;
+        if (record.texture && video.readyState >= video.HAVE_CURRENT_DATA) {
+          record.texture.needsUpdate = true;
+        }
+        if (record.isTracked) {
+          this.activePortraitId = config.id;
+          record.pausedByTrackingLoss = false;
+          this.emit(config.id, 'playing', null);
+          this.scheduleNextClipPreload(record);
+        }
       }
     };
 
@@ -269,7 +428,11 @@ export class AnimationManager {
       status: 'idle',
       errorMessage: null,
       currentAnimation: null,
+      queuedNextAnimation: null,
       lastPlayedAnimationId: null,
+      currentAnimationLoaded: false,
+      currentAnimationPlayed: false,
+      currentAnimationFromCache: false,
       pausedByTrackingLoss: false,
       isTracked: false,
       activePlaybackToken: 0,
@@ -298,12 +461,20 @@ export class AnimationManager {
     const mediaError = video.error
       ? `code ${video.error.code}${video.error.message ? `: ${video.error.message}` : ''}`
       : null;
+    const activeAnim = record.currentAnimation ?? record.config.animations[0] ?? null;
     return {
+      animationId: activeAnim?.id ?? null,
+      animationLabel: activeAnim?.label ?? null,
+      poolCount: record.config.animations.length,
+      cachedCount: this.videoCache.size,
+      loaded: record.currentAnimationLoaded || video.readyState >= video.HAVE_CURRENT_DATA,
+      played: record.currentAnimationPlayed,
+      fromCache: record.currentAnimationFromCache,
+      nextQueuedId: record.queuedNextAnimation?.id ?? null,
       videoUrl:
+        activeAnim?.videoUrl ||
         video.currentSrc ||
         video.getAttribute('src') ||
-        record.currentAnimation?.videoUrl ||
-        record.config.animations[0]?.videoUrl ||
         '',
       readyState: video.readyState,
       paused: video.paused,
@@ -452,15 +623,30 @@ export class AnimationManager {
     const record = this.records.get(config.id);
     if (!record) return false;
 
-    const nextAnimation = this.pickNextAnimation(config, record.lastPlayedAnimationId);
+    const queued = record.queuedNextAnimation;
+    const queuedIsValid =
+      queued &&
+      config.animations.some((anim) => anim.id === queued.id) &&
+      (config.animations.length < 2 || queued.id !== record.lastPlayedAnimationId);
+    const nextAnimation = queuedIsValid
+      ? queued
+      : this.pickNextAnimation(config, record.lastPlayedAnimationId);
+    record.queuedNextAnimation = null;
+
     if (!nextAnimation) {
       this.emit(config.id, 'error', `No animations configured for ${config.displayName}.`);
       return false;
     }
 
     const token = ++record.activePlaybackToken;
+    const cachedBlobUrl = this.getCachedBlobUrl(nextAnimation.videoUrl);
+    const resolvedSrc = cachedBlobUrl ?? nextAnimation.videoUrl;
+
     record.currentAnimation = nextAnimation;
     record.lastPlayedAnimationId = nextAnimation.id;
+    record.currentAnimationLoaded = false;
+    record.currentAnimationPlayed = false;
+    record.currentAnimationFromCache = Boolean(cachedBlobUrl);
     record.pausedByTrackingLoss = false;
     record.video.loop = config.animations.length === 1;
     record.video.muted = config.tracking.videoMuted;
@@ -468,7 +654,7 @@ export class AnimationManager {
 
     this.emit(config.id, 'loading', null);
     record.video.preload = 'auto';
-    record.video.src = nextAnimation.videoUrl;
+    record.video.src = resolvedSrc;
     record.video.dataset.animationId = nextAnimation.id;
     record.video.load();
 
@@ -478,24 +664,37 @@ export class AnimationManager {
         record.video.pause();
         return false;
       }
+      record.currentAnimationPlayed = true;
       if (record.texture && record.video.readyState >= record.video.HAVE_CURRENT_DATA) {
+        record.currentAnimationLoaded = true;
         record.texture.needsUpdate = true;
       }
       this.activePortraitId = config.id;
       this.emit(config.id, 'playing', null);
+      this.scheduleNextClipPreload(record);
       return true;
     } catch (error) {
+      // If a cached blob failed unexpectedly, evict it so subsequent attempts stream cleanly.
+      if (cachedBlobUrl) {
+        const entry = this.videoCache.get(nextAnimation.videoUrl);
+        if (entry) {
+          URL.revokeObjectURL(entry.blobUrl);
+          this.videoCache.delete(nextAnimation.videoUrl);
+        }
+      }
       const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
       console.error('[EnchantedPortraits:Video] play() rejected:', {
         portraitId: config.id,
-        url: record.video.currentSrc || nextAnimation.videoUrl,
+        animationId: nextAnimation.id,
+        url: nextAnimation.videoUrl,
+        fromCache: Boolean(cachedBlobUrl),
         error,
       });
       if (token === record.activePlaybackToken) {
         this.emit(
           config.id,
           'error',
-          `Unable to play animation (${detail}).`,
+          `Unable to play animation "${nextAnimation.id}" (${detail}).`,
         );
       }
       return false;
@@ -531,6 +730,11 @@ export class AnimationManager {
       record.video.remove();
       record.texture?.dispose();
     });
+    this.videoCache.forEach((entry) => {
+      URL.revokeObjectURL(entry.blobUrl);
+    });
+    this.videoCache.clear();
+    this.inFlightPrefetches.clear();
     this.hiddenHost?.remove();
     this.hiddenHost = null;
     this.eventCleanup.clear();
