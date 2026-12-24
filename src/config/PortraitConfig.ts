@@ -135,6 +135,13 @@ export const STARLIGHT_PORTRAIT_ANIMATIONS: readonly PortraitAnimationConfig[] =
     videoUrl: withBaseUrl('assets/aistudio/28252d8e3d254fb18eff434e37df53fd_20c197d6.mp4'),
     aspectRatio: 768 / 1024,
   },
+  {
+    id: 'invisibility-cloak',
+    label: 'Invisibility Cloak',
+    description: 'Pulls a shimmering invisibility cloak over her shoulders so the room shows through.',
+    videoUrl: withBaseUrl('assets/aistudio/bbef6ae7f7384a87b03c613cf5028ee1_ea2cd5c7.mp4'),
+    aspectRatio: 768 / 1024,
+  },
 ] as const;
 
 /**
